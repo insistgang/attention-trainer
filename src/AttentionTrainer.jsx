@@ -1,5 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import "./AttentionTrainer.css";
+import {
+  makeTimestamp,
+  normalizeHistory,
+  scoreNBack,
+  scoreSchulte,
+  scoreStroop,
+} from "./scoring";
 
 const GAMES = ["schulte", "nback", "stroop"];
 
@@ -142,20 +149,12 @@ class SoundEngine {
 const sounds = new SoundEngine();
 
 export function scoreNBackResponses(sequence, n, responses) {
-  let correct = 0;
-  let total = 0;
-
-  for (let i = n; i < sequence.length; i++) {
-    const isMatch = sequence[i] === sequence[i - n];
-    const userResponse = responses[i];
-    total++;
-    if (userResponse === isMatch) correct++;
-  }
+  const result = scoreNBack(sequence, n, responses);
 
   return {
-    correct,
-    total,
-    accuracy: total > 0 ? Math.round((correct / total) * 100) : 0,
+    correct: result.correct,
+    total: result.total,
+    accuracy: Math.round(result.accuracy * 100),
   };
 }
 
@@ -232,7 +231,7 @@ function HistoryPanel({
                 />
               </div>
               <span className="history-bar__date">
-                {entry.date ? entry.date.slice(-5) : `#${index + 1}`}
+                {entry.date ? entry.date.slice(5) : "—"}
               </span>
             </div>
           );
@@ -250,6 +249,8 @@ function SchulteGrid({ onBack, history, setHistory }) {
   const [startTime, setStartTime] = useState(null);
   const [elapsed, setElapsed] = useState(0);
   const [wrongCell, setWrongCell] = useState(null);
+  const [wrongClicks, setWrongClicks] = useState(0);
+  const wrongClicksRef = useRef(0);
   const timerRef = useRef(null);
 
   const shuffle = useCallback(() => {
@@ -272,6 +273,8 @@ function SchulteGrid({ onBack, history, setHistory }) {
     setFinished(false);
     setElapsed(0);
     setWrongCell(null);
+    setWrongClicks(0);
+    wrongClicksRef.current = 0;
     const startedAt = Date.now();
     setStartTime(startedAt);
     timerRef.current = setInterval(() => {
@@ -290,17 +293,18 @@ function SchulteGrid({ onBack, history, setHistory }) {
       if (number === 25) {
         clearInterval(timerRef.current);
         const time = ((Date.now() - startTime) / 1000).toFixed(1);
+        const errors = wrongClicksRef.current;
+        const score = scoreSchulte({ timeSeconds: parseFloat(time), errors });
         setFinished(true);
         sounds.complete();
         setHistory((entries) => [
           ...entries,
           {
             time: parseFloat(time),
-            date: new Date().toLocaleTimeString([], {
-              hour: "2-digit",
-              minute: "2-digit",
-              second: "2-digit",
-            }),
+            errors,
+            msPerCell: score.msPerCell,
+            errorRate: score.errorRate,
+            ...makeTimestamp(),
           },
         ]);
       }
@@ -308,27 +312,28 @@ function SchulteGrid({ onBack, history, setHistory }) {
     } else {
       sounds.wrong();
       setWrongCell(index);
+      wrongClicksRef.current += 1;
+      setWrongClicks(wrongClicksRef.current);
       setTimeout(() => setWrongCell(null), 350);
     }
   };
 
-  const best = history.length
-    ? Math.min(...history.map((entry) => entry.time))
+  // “最佳”只统计零错误的轮次：带错误点击的快用时不代表视觉搜索效率
+  const cleanRuns = history.filter((entry) => (entry.errors || 0) === 0);
+  const best = cleanRuns.length
+    ? Math.min(...cleanRuns.map((entry) => entry.time))
     : null;
-  const slowest = history.length
-    ? Math.max(...history.slice(-8).map((entry) => entry.time))
-    : 1;
 
   const currentSeconds = (elapsed / 1000).toFixed(1);
   const latestRun = history.length > 0 ? history[history.length - 1] : null;
 
-  // Grade evaluation
-  const getGrade = (time) => {
-    if (time <= 15) return { tag: "极速卓越", grade: "S", desc: "神经反应极为敏锐，视觉广度顶级！" };
-    if (time <= 22) return { tag: "优秀专注", grade: "A", desc: "扫描流畅，注意力集中度高。" };
-    if (time <= 30) return { tag: "良好状态", grade: "B", desc: "表现稳定，保持呼吸节奏继续练习。" };
-    return { tag: "稳步提升", grade: "C", desc: "建议视线放在中心，多用余光搜索周边。" };
-  };
+  // 分档口径见 scoring.js：先看错误点击，再看每格用时
+  const latestScore = latestRun
+    ? scoreSchulte({
+        timeSeconds: latestRun.time,
+        errors: latestRun.errors || 0,
+      })
+    : null;
 
   return (
     <section className="session-shell session-shell--schulte">
@@ -360,7 +365,11 @@ function SchulteGrid({ onBack, history, setHistory }) {
             <div className="intro-meta-tags">
               <span className="intro-meta-tag">⚡ 5×5 矩阵</span>
               <span className="intro-meta-tag">🎯 目标 25 格</span>
-              {best && <span className="intro-meta-tag highlight">🏆 历史最佳 {best}s</span>}
+              {best && (
+                <span className="intro-meta-tag highlight">
+                  🏆 零错误最佳 {best}s
+                </span>
+              )}
             </div>
             <button className="control-button" onClick={startGame}>
               <span>开始训练</span>
@@ -376,9 +385,10 @@ function SchulteGrid({ onBack, history, setHistory }) {
                 </span>
               </div>
               <div className="status-item status-item--right">
-                <span className="status-label">最佳记录</span>
+                <span className="status-label">错误 / 最佳</span>
                 <span className="status-best-text">
-                  {best ? `最佳 ${best}s` : "建立首轮基准"}
+                  <span className="status-error-count">{wrongClicks} 错</span>
+                  {best ? ` · 零错最佳 ${best}s` : " · 尚无零错记录"}
                 </span>
               </div>
             </div>
@@ -411,20 +421,26 @@ function SchulteGrid({ onBack, history, setHistory }) {
               <div className="completion-banner" aria-live="polite">
                 <div className="banner-badge">
                   <span className="grade-pill">
-                    {getGrade(latestRun.time).grade}
+                    {latestScore ? latestScore.grade : "—"}
                   </span>
                 </div>
                 <div className="banner-content">
                   <div className="banner-headline">
-                    <strong>扫描完成 · {getGrade(latestRun.time).tag}</strong>
+                    <strong>
+                      扫描完成 · {latestScore ? latestScore.label : "未完成"}
+                    </strong>
                     <span className="banner-sub">
-                      本轮用时 <em>{latestRun.time}s</em>
-                      {best && latestRun.time <= best && (
-                        <span className="new-record-tag">🎉 新纪录!</span>
+                      本轮用时 <em>{latestRun.time}s</em> · 每格{" "}
+                      <em>{latestScore ? latestScore.msPerCell : "—"}ms</em> ·
+                      错误点击 <em>{latestRun.errors || 0}</em> 次
+                      {best && (latestRun.errors || 0) === 0 && latestRun.time <= best && (
+                        <span className="new-record-tag">🎉 零错新纪录!</span>
                       )}
                     </span>
                   </div>
-                  <p className="banner-desc">{getGrade(latestRun.time).desc}</p>
+                  <p className="banner-desc">
+                    {latestScore ? latestScore.desc : ""}
+                  </p>
                 </div>
                 <button className="control-button control-button--compact" onClick={startGame}>
                   <span>再来一轮</span>
@@ -437,11 +453,18 @@ function SchulteGrid({ onBack, history, setHistory }) {
         <HistoryPanel
           history={history}
           label="扫描速度"
-          getHeight={(entry) =>
-            Math.max(14, Math.round((best / entry.time) * 100))
+          getHeight={(entry) => {
+            const reference = best || entry.time || 1;
+            return Math.max(14, Math.round((reference / entry.time) * 100));
+          }}
+          formatValue={(entry) =>
+            entry.errors
+              ? `${entry.time}s · ${entry.errors} 错`
+              : `${entry.time}s · 0 错`
           }
-          formatValue={(entry) => `${entry.time}s`}
-          isHighlighted={(entry) => entry.time === best && entry.time <= slowest}
+          isHighlighted={(entry) =>
+            (entry.errors || 0) === 0 && best !== null && entry.time === best
+          }
         />
       </div>
     </section>
@@ -501,25 +524,24 @@ function NBack({ onBack, history, setHistory }) {
           setFeedback(null);
         } else {
           setRunning(false);
-          const result = scoreNBackResponses(
-            sequence,
-            n,
-            responsesRef.current,
-          );
+          const result = scoreNBack(sequence, n, responsesRef.current);
           setResults(result);
           sounds.complete();
           setHistory((entries) => [
             ...entries,
             {
               n,
-              accuracy: result.accuracy,
+              accuracy: Math.round(result.accuracy * 100),
               correct: result.correct,
               total: result.total,
-              date: new Date().toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-                second: "2-digit",
-              }),
+              hitRate: result.hitRate,
+              falseAlarmRate: result.falseAlarmRate,
+              dPrime: Number.isFinite(result.dPrime)
+                ? Number(result.dPrime.toFixed(3))
+                : null,
+              missesTimeout: result.missesTimeout,
+              missesWrong: result.missesWrong,
+              ...makeTimestamp(),
             },
           ]);
         }
@@ -534,7 +556,7 @@ function NBack({ onBack, history, setHistory }) {
       if (!running || current < n || responded) return;
       setResponded(true);
       const actualMatch = sequence[current] === sequence[current - n];
-      responsesRef.current[current] = isMatch;
+      responsesRef.current[current] = { answered: true, value: isMatch };
       const isCorrect = actualMatch === isMatch;
       if (isCorrect) {
         sounds.correct();
@@ -571,13 +593,6 @@ function NBack({ onBack, history, setHistory }) {
 
   const progress =
     current < 0 ? 0 : Math.round(((current + 1) / sequenceLength) * 100);
-
-  const getNBackGrade = (acc) => {
-    if (acc >= 90) return { grade: "S", label: "大师记忆", desc: "工作记忆容量与更新速度极其优异！" };
-    if (acc >= 80) return { grade: "A", label: "敏锐记忆", desc: "记忆保持稳定，抗干扰良好。" };
-    if (acc >= 65) return { grade: "B", label: "状态良好", desc: "持续练习可进一步扩展记忆广度。" };
-    return { grade: "C", label: "热身复位", desc: "尝试在脑海中默念位置序列来辅助记忆。" };
-  };
 
   return (
     <section className="session-shell session-shell--nback">
@@ -713,15 +728,30 @@ function NBack({ onBack, history, setHistory }) {
           <div className="result-card" aria-live="polite">
             <div className="result-card__eyebrow">Session Complete</div>
             <div className="result-badge-wrap">
-              <div className="result-card__value">{results.accuracy}%</div>
+              <div className="result-card__value">
+                {Number.isFinite(results.dPrime)
+                  ? results.dPrime.toFixed(2)
+                  : "—"}
+              </div>
               <span className="result-grade-tag">
-                {getNBackGrade(results.accuracy).label}
+                {results.grade} · {results.label}
               </span>
             </div>
+            <div className="result-card__metric-label">敏感度 d′（越高越敏感）</div>
             <div className="result-card__detail">
-              正确 <strong>{results.correct}</strong> / {results.total} · {n}-Back 难度
+              命中 {results.hits}/{results.targetTrials}（
+              {Math.round(results.hitRate * 100)}%）· 虚报{" "}
+              {results.falseAlarms}/{results.nonTargetTrials}（
+              {Math.round(results.falseAlarmRate * 100)}%）· {n}-Back
             </div>
-            <p className="result-desc">{getNBackGrade(results.accuracy).desc}</p>
+            <div className="result-card__detail result-card__detail--muted">
+              超时未答 {results.missesTimeout} 次 · 答错 {results.missesWrong} 次 ·
+              正确排除 {results.correctRejections} 次
+            </div>
+            <p className="result-desc">{results.desc}</p>
+            <p className="result-note">
+              本轮仅 {results.decidedTrials} 个有效试次，d′ 属粗略估计，只适合观察自身趋势。
+            </p>
             <button className="control-button" onClick={startGame}>
               <span>再来一轮</span>
             </button>
@@ -731,10 +761,18 @@ function NBack({ onBack, history, setHistory }) {
         {!running && (
           <HistoryPanel
             history={history}
-            label="记忆准确率"
-            getHeight={(entry) => Math.max(8, entry.accuracy)}
-            formatValue={(entry) => `${entry.accuracy}%`}
-            isHighlighted={(entry) => entry.accuracy >= 80}
+            label="敏感度 d′"
+            getHeight={(entry) =>
+              entry.dPrime === null || entry.dPrime === undefined
+                ? 8
+                : Math.max(8, Math.min(100, Math.round(entry.dPrime * 33)))
+            }
+            formatValue={(entry) =>
+              entry.dPrime === null || entry.dPrime === undefined
+                ? "样本不足"
+                : `d′ ${entry.dPrime.toFixed(2)}`
+            }
+            isHighlighted={(entry) => (entry.dPrime || 0) >= 2}
           />
         )}
       </div>
@@ -754,26 +792,41 @@ function Stroop({ onBack, history, setHistory }) {
   const [running, setRunning] = useState(false);
   const [trials, setTrials] = useState([]);
   const [current, setCurrent] = useState(0);
-  const [correct, setCorrect] = useState(0);
   const [feedback, setFeedback] = useState(null);
   const [results, setResults] = useState(null);
   const [startTime, setStartTime] = useState(null);
   const [trialStartTime, setTrialStartTime] = useState(null);
   const [reactionTimes, setReactionTimes] = useState([]);
+  const trialLogRef = useRef([]);
   const totalTrials = 20;
+  // 一致条件（词义与字体颜色相同）与不一致条件各占一半，
+  // 只有两种条件同时存在，才能算出干扰效应。
+  const congruentTrials = 10;
 
   const generateTrials = () => {
     const generated = [];
     for (let index = 0; index < totalTrials; index++) {
+      const congruent = index < congruentTrials;
       const wordIndex = Math.floor(Math.random() * STROOP_COLORS.length);
-      let colorIndex;
-      do {
-        colorIndex = Math.floor(Math.random() * STROOP_COLORS.length);
-      } while (colorIndex === wordIndex);
+      let colorIndex = wordIndex;
+      if (!congruent) {
+        do {
+          colorIndex = Math.floor(Math.random() * STROOP_COLORS.length);
+        } while (colorIndex === wordIndex);
+      }
       generated.push({
         word: STROOP_COLORS[wordIndex].name,
         color: STROOP_COLORS[colorIndex],
+        congruent,
       });
+    }
+    // 打乱顺序，避免前 10 个全是一致条件形成预期
+    for (let index = generated.length - 1; index > 0; index--) {
+      const swapIndex = Math.floor(Math.random() * (index + 1));
+      [generated[index], generated[swapIndex]] = [
+        generated[swapIndex],
+        generated[index],
+      ];
     }
     return generated;
   };
@@ -782,10 +835,10 @@ function Stroop({ onBack, history, setHistory }) {
     sounds.click(600);
     setTrials(generateTrials());
     setCurrent(0);
-    setCorrect(0);
     setResults(null);
     setFeedback(null);
     setReactionTimes([]);
+    trialLogRef.current = [];
     setRunning(true);
     const now = Date.now();
     setStartTime(now);
@@ -797,10 +850,17 @@ function Stroop({ onBack, history, setHistory }) {
     const isCorrect = colorName === trials[current].color.name;
     const reactionTime = Date.now() - trialStartTime;
     setReactionTimes((prev) => [...prev, reactionTime]);
+    trialLogRef.current = [
+      ...trialLogRef.current,
+      {
+        congruent: trials[current].congruent,
+        reactionMs: reactionTime,
+        correct: isCorrect,
+      },
+    ];
 
     if (isCorrect) {
       sounds.correct();
-      setCorrect((value) => value + 1);
     } else {
       sounds.wrong();
     }
@@ -812,8 +872,9 @@ function Stroop({ onBack, history, setHistory }) {
         setRunning(false);
         sounds.complete();
         const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-        const finalCorrect = isCorrect ? correct + 1 : correct;
-        const accuracy = Math.round((finalCorrect / totalTrials) * 100);
+        const trialLog = trialLogRef.current;
+        const score = scoreStroop(trialLog);
+        const accuracy = Math.round(score.accuracy * 100);
         const avgReaction = Math.round(
           [...reactionTimes, reactionTime].reduce((a, b) => a + b, 0) /
             totalTrials,
@@ -823,6 +884,14 @@ function Stroop({ onBack, history, setHistory }) {
           accuracy,
           time: parseFloat(elapsed),
           avgReaction,
+          correct: score.correct,
+          total: score.total,
+          meanCongruent: score.meanCongruent,
+          meanIncongruent: score.meanIncongruent,
+          stroopEffect: score.stroopEffect,
+          grade: score.grade,
+          label: score.label,
+          desc: score.desc,
         });
         setHistory((entries) => [
           ...entries,
@@ -830,11 +899,10 @@ function Stroop({ onBack, history, setHistory }) {
             accuracy,
             time: parseFloat(elapsed),
             avgReaction,
-            date: new Date().toLocaleTimeString([], {
-              hour: "2-digit",
-              minute: "2-digit",
-              second: "2-digit",
-            }),
+            stroopEffect: score.stroopEffect,
+            meanCongruent: score.meanCongruent,
+            meanIncongruent: score.meanIncongruent,
+            ...makeTimestamp(),
           },
         ]);
       } else {
@@ -888,13 +956,6 @@ function Stroop({ onBack, history, setHistory }) {
     ? Math.round(((current + 1) / totalTrials) * 100)
     : 0;
 
-  const getStroopGrade = (acc) => {
-    if (acc >= 95) return { grade: "S", label: "绝对免疫", desc: "大脑抗干扰与抑制控制能力极强！" };
-    if (acc >= 85) return { grade: "A", label: "敏锐清晰", desc: "抗干扰表现稳定，反应果断快速。" };
-    if (acc >= 70) return { grade: "B", label: "抗性良好", desc: "偶尔受词义干扰，保持专注即可突破。" };
-    return { grade: "C", label: "需加训练", desc: "提示：看到文字时先默念'颜色'而非读出词义。" };
-  };
-
   return (
     <section className="session-shell session-shell--stroop">
       <SessionHeader
@@ -920,12 +981,12 @@ function Stroop({ onBack, history, setHistory }) {
             </div>
             <h3>过滤文字干扰</h3>
             <p>
-              屏幕会显示一个颜色词，但字体使用另一种颜色。
-              请选择<strong>字体的颜色</strong>，不要选择文字内容。
+              屏幕会显示一个颜色词，请选择<strong>字体的颜色</strong>，不要选择文字内容。
+              其中一半试次两者一致，另一半不一致，用来对比出干扰效应。
             </p>
             <div className="intro-meta-tags">
-              <span className="intro-meta-tag">🎨 5色冲突</span>
-              <span className="intro-meta-tag">⚡ 20 次快速判定</span>
+              <span className="intro-meta-tag">🎨 5 色</span>
+              <span className="intro-meta-tag">⚡ 20 次判断</span>
               <span className="intro-meta-tag">⌨️ 支持数字键 1-4</span>
             </div>
             <button className="control-button" onClick={startGame}>
@@ -1002,18 +1063,27 @@ function Stroop({ onBack, history, setHistory }) {
 
         {results && (
           <div className="result-card" aria-live="polite">
-            <div className="result-card__eyebrow">Interference Cleared</div>
+            <div className="result-card__eyebrow">Session Complete</div>
             <div className="result-badge-wrap">
-              <div className="result-card__value">{results.accuracy}%</div>
+              <div className="result-card__value">
+                {results.stroopEffect === null ? "—" : `${results.stroopEffect}ms`}
+              </div>
               <span className="result-grade-tag">
-                {getStroopGrade(results.accuracy).label}
+                {results.grade} · {results.label}
               </span>
             </div>
-            <div className="result-card__detail">
-              完成 20 次判断 · 用时 <strong>{results.time}s</strong>
-              {results.avgReaction ? ` · 平均反应 ${results.avgReaction}ms` : ""}
+            <div className="result-card__metric-label">
+              干扰效应（不一致条件比一致条件慢多少）
             </div>
-            <p className="result-desc">{getStroopGrade(results.accuracy).desc}</p>
+            <div className="result-card__detail">
+              一致 <strong>{results.meanCongruent ?? "—"}ms</strong> · 不一致{" "}
+              <strong>{results.meanIncongruent ?? "—"}ms</strong> · 判断{" "}
+              {results.correct}/{results.total}
+            </div>
+            <div className="result-card__detail result-card__detail--muted">
+              用时 {results.time}s · 平均反应 {results.avgReaction}ms
+            </div>
+            <p className="result-desc">{results.desc}</p>
             <button className="control-button" onClick={startGame}>
               <span>再来一轮</span>
             </button>
@@ -1023,10 +1093,18 @@ function Stroop({ onBack, history, setHistory }) {
         {!running && (
           <HistoryPanel
             history={history}
-            label="抗干扰准确率"
-            getHeight={(entry) => Math.max(8, entry.accuracy)}
-            formatValue={(entry) => `${entry.accuracy}%`}
-            isHighlighted={(entry) => entry.accuracy >= 80}
+            label="干扰效应"
+            getHeight={(entry) =>
+              entry.stroopEffect === null || entry.stroopEffect === undefined
+                ? 8
+                : Math.max(8, Math.min(100, Math.round(entry.stroopEffect / 2.5)))
+            }
+            formatValue={(entry) =>
+              entry.stroopEffect === null || entry.stroopEffect === undefined
+                ? "样本不足"
+                : `${entry.stroopEffect}ms`
+            }
+            isHighlighted={(entry) => (entry.stroopEffect || 0) >= 50}
           />
         )}
       </div>
@@ -1042,7 +1120,7 @@ export default function App() {
   const [schulteHistory, setSchulteHistory] = useState(() => {
     try {
       const saved = localStorage.getItem("att_schulte_history");
-      return saved ? JSON.parse(saved) : [];
+      return saved ? normalizeHistory(JSON.parse(saved)) : [];
     } catch {
       return [];
     }
@@ -1051,7 +1129,7 @@ export default function App() {
   const [nbackHistory, setNbackHistory] = useState(() => {
     try {
       const saved = localStorage.getItem("att_nback_history");
-      return saved ? JSON.parse(saved) : [];
+      return saved ? normalizeHistory(JSON.parse(saved)) : [];
     } catch {
       return [];
     }
@@ -1060,7 +1138,7 @@ export default function App() {
   const [stroopHistory, setStroopHistory] = useState(() => {
     try {
       const saved = localStorage.getItem("att_stroop_history");
-      return saved ? JSON.parse(saved) : [];
+      return saved ? normalizeHistory(JSON.parse(saved)) : [];
     } catch {
       return [];
     }
@@ -1196,7 +1274,9 @@ export default function App() {
               <div className="section-heading">
                 <div>
                   <h2 id="training-title">选择训练模块</h2>
-                  <p className="section-desc">每日坚持 10 分钟，显著提升专注稳定性与工作记忆</p>
+                  <p className="section-desc">
+                    记录每次练习的用时、错误与反应时，观察自己的变化趋势
+                  </p>
                 </div>
                 <span className="protocol-badge">Select a protocol</span>
               </div>
@@ -1256,31 +1336,41 @@ export default function App() {
               <div className="protocol-heading">
                 <div className="protocol-title">Recommended Protocol</div>
                 <strong>10 分钟训练协议</strong>
-                <span className="protocol-subtext">科学递进·唤醒大脑</span>
+                <span className="protocol-subtext">三范式轮换·记录指标</span>
               </div>
               <div className="protocol-steps">
                 <div className="protocol-step">
                   <div className="step-num">01 / 热身</div>
                   <div className="step-title">舒尔特方格</div>
-                  <div className="step-desc">扩大周边视野，唤醒视觉扫描与专注广度</div>
+                  <div className="step-desc">
+                    视觉搜索练习，统计每格用时与错误点击率
+                  </div>
                 </div>
                 <div className="protocol-step">
                   <div className="step-num">02 / 核心</div>
                   <div className="step-title">N-Back 记忆</div>
-                  <div className="step-desc">持续更新脑中缓存，深度激活工作记忆容量</div>
+                  <div className="step-desc">
+                    工作记忆负荷练习，用敏感度 d′ 区分命中与虚报
+                  </div>
                 </div>
                 <div className="protocol-step">
                   <div className="step-num">03 / 收尾</div>
                   <div className="step-title">Stroop 抑制</div>
-                  <div className="step-desc">强化抗干扰控制，抑制自动化语义冲动</div>
+                  <div className="step-desc">
+                    一致与不一致条件对比，用干扰效应衡量语义干扰
+                  </div>
                 </div>
               </div>
             </aside>
 
             <footer className="console-footer">
               <span>Local session · 数据保存在本地浏览器</span>
-              <span>Focus protocol v2.0 · Designed for High Performance</span>
+              <span>Focus protocol v2.1 · Measured, not asserted</span>
             </footer>
+            <p className="console-disclaimer">
+              本工具记录的是练习中的行为指标（用时、错误、反应时），
+              仅供观察自身趋势，不构成能力评估或医学结论。
+            </p>
           </div>
         )}
 

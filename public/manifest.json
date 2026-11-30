@@ -1,0 +1,19 @@
+{
+  "name": "专注力训练 · Focus Protocol",
+  "short_name": "专注力训练",
+  "description": "舒尔特方格、N-Back 与 Stroop 三个认知训练范式，记录用时、错误与反应时。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#050c09",
+  "theme_color": "#050c09",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

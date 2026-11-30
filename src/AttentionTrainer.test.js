@@ -34,9 +34,11 @@ describe("scoreNBackResponses", () => {
   test("does not count unanswered non-matches as correct", () => {
     const sequence = ["B", "C", "D", "F"];
 
+    // 未作答的非目标试次不再计入分母，而是单独记为 noResponse：
+    // 目标试次超时算漏报（missesTimeout），非目标试次超时不算虚报。
     expect(scoreNBackResponses(sequence, 1, {})).toEqual({
       correct: 0,
-      total: 3,
+      total: 0,
       accuracy: 0,
     });
   });

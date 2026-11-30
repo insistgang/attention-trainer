@@ -1422,6 +1422,41 @@ button {
   margin-bottom: 6px;
 }
 
+.result-card__detail--muted {
+  color: var(--text-dim);
+  font-size: 0.82rem;
+}
+
+.result-card__metric-label {
+  color: var(--text-dim);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin: 2px 0 10px;
+}
+
+.result-note {
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  max-width: 340px;
+  margin: -18px auto 24px;
+  line-height: 1.6;
+  opacity: 0.85;
+}
+
+.status-error-count {
+  color: var(--neon-signal);
+  font-family: var(--font-mono);
+}
+
+.console-disclaimer {
+  color: var(--text-dim);
+  font-size: 0.68rem;
+  line-height: 1.7;
+  margin: 14px 0 0;
+  opacity: 0.8;
+}
+
 .result-card__detail strong {
   color: var(--text-main);
   font-family: var(--font-mono);
