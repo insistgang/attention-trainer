@@ -1194,10 +1194,6 @@ export default function App() {
 
   return (
     <div className="attention-app">
-      <link
-        href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700;900&display=swap"
-        rel="stylesheet"
-      />
       <div className="ambient-grid" aria-hidden="true" />
       <div className="ambient-glow ambient-glow--1" aria-hidden="true" />
       <div className="ambient-glow ambient-glow--2" aria-hidden="true" />
